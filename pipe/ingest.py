@@ -187,7 +187,11 @@ def handle_url(data, f, tag, sensitive, attempts):
     item_dir = data / "items" / item_id
     try:
         obj = video.handle(url, item_dir, tag, lambda content: call_model(content, VISION_MODEL))
-    except video.DownloadError as e:
+    except (video.DownloadError, OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError, subprocess.SubprocessError) as e:
+        # Any video-branch failure (blocked download, missing tool, model error) -> one clean retry row.
+        shutil.rmtree(item_dir, ignore_errors=True)
+        if not isinstance(e, video.DownloadError):
+            e = f"{type(e).__name__}: {e}"
         n = attempts + 1
         reason = str(e)[:160]
         if n >= MAX_ATTEMPTS:
@@ -206,6 +210,8 @@ def handle_url(data, f, tag, sensitive, attempts):
     obj["links"] = [url]
     if sensitive:
         obj["action"] = "sensitive"
+    ex = item_dir / "extract.json"
+    ex.write_text(json.dumps({**json.loads(ex.read_text()), "tags": obj["tags"], "source": obj["source"]}, indent=2, ensure_ascii=False) + "\n")
     upsert_row(data, f.name, row(f.name, "video", tag, obj, detail=f"items/{item_id}/"))
     f.unlink()
     return obj, f"type=video kind={obj.get('kind')} handle={obj.get('handle') or '-'} dur={obj.get('duration_s')}s cuts={obj.get('cuts')} frames={len(obj.get('frames', []))} transcript_chars={(item_dir / 'transcript.txt').stat().st_size} -> items/{item_id}/", 0
