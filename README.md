@@ -19,11 +19,70 @@ iPhone Shortcut ──PUT──> private data repo /inbox ──push──> GitH
 
 ## What you get
 
-- **Capture:** a Share-sheet and Back Tap Shortcut. You can add an optional one-word tag. The tag `private` means the image is deleted as soon as it has been read.
+- **Capture:** a Share-sheet and Back Tap Shortcut. Share a screenshot, or share a link (an Instagram reel, TikTok or YouTube Short) and only the URL is sent. You can add an optional one-word tag. The tag `private` means the image is deleted as soon as it has been read.
 - **Index:** one markdown table per month in your data repo, which you can read on GitHub or in any editor.
 - **Review page:** installable to your home screen. It shows every row and has a Keep/Bin toggle that writes back to the repo.
 - **Weekly digest:** a plain text file (`index/digest-YYYY-MM-DD.txt`) listing the top 3 captures by worth plus the bin count, shown at the top of the page. Telegram delivery is optional.
 - **Nudges:** if the same tag scores below 3 twice in a row, the digest tells you to stop capturing that kind of thing.
+
+## Item types
+
+Every capture is an item with a `type`. They share one inbox, one index and one schema, and ingest branches on the type:
+
+| type | What the Shortcut sends | What ingest does | Status |
+|---|---|---|---|
+| `image` | the screenshot (`.jpg`) | OCR; if there's little text, a vision model reads the image instead; then extract, archive or delete | working |
+| `video` | **only the URL** (`.url`) of a reel, TikTok, Short or other video | yt-dlp download, whisper.cpp transcript, PySceneDetect cut count and pacing, 3 frames, vision breakdown | working, but Instagram is flaky (see below) |
+| `link` | the URL of anything that isn't a video | parked in `hold/` with a row | not implemented yet |
+| `doc` | a PDF | parked in `hold/` with a row | not implemented yet |
+
+Index columns: `time | file | type | tag | claim | source | links | repos | tags | worth | action | detail`.
+Index files written by older versions are upgraded in place on the first run.
+
+### Video breakdown
+
+For each video, `items/<id>/` holds:
+- `extract.json`, with the breakdown fields: `hook`, `hook_text`, `visual_type`, `setting`, `outfit`, `voice`, `on_screen_text`, `structure`, `cta`, `pacing` (cuts per 10 seconds), `claim`, `tags`, `worth`, `action`, plus `handle`, `duration_s`, `cuts` and the post caption and counts
+- `transcript.txt`, produced by whisper.cpp
+- `breakdown.md`, a human-readable version of the same
+- `frame-1..3.jpg`, taken at the hook, the middle and near the end, **360px wide, never more than 3**
+
+The row gets `type=video`, the tag `reel` (for Instagram) and `@handle` as its source.
+
+**The video file is never committed.** It's deleted from the runner after analysis. If you want to keep the
+MP4s, add an object store, e.g. Cloudflare R2 (S3-compatible, no egress fees) or Supabase Storage.
+That isn't built in: add an upload step after `video.handle()` and write the object URL into `extract.json`.
+
+### Instagram blocks datacentre IPs, so treat the video branch as flaky
+
+GitHub's runners are datacentre IPs, and Instagram often answers them with a login wall or a rate limit.
+TikTok and YouTube block less often, but still do sometimes. Ways to get it working:
+1. **Cookies:** export a `cookies.txt` (Netscape format) from a logged-in browser session and save its contents as the repo secret `YTDLP_COOKIES`. Use a throwaway account: automated downloads can get an account flagged.
+2. **Proxy:** set the secret `YTDLP_PROXY`, e.g. `http://user:pass@host:port` for a residential proxy.
+3. **Run locally:** `local/run_local.sh` on a home connection works most reliably. Set `YTDLP_COOKIES_FILE` to a cookies path if you need one.
+
+### Retry behaviour
+
+A failed download is never a crash, and the item is never lost:
+- **Each failure** updates the item's single row to `needs retry (n/3): <reason>`. The `.url` stays in `inbox/`, so the next run (the next capture, or the 6-hourly safety net) tries again.
+- **After 3 failures** the row says `failed: <reason>` and the `.url` moves to `hold/`.
+- **To retry later**, e.g. after adding cookies or a proxy: go to Actions > capture > Run workflow > mode **retry**. This moves every held video URL back to the inbox and processes it.
+- **On the page**, these rows appear under the **Retry** filter, and the weekly digest counts them.
+
+### Actions minutes
+
+Private repos get **2,000 free minutes a month** on GitHub Free. A screenshot run takes about 1 minute. A video
+run takes about 2-4 minutes with whisper.cpp **small**; the first run takes about 3 extra minutes to build
+whisper.cpp, which is then cached. That's roughly 400 videos a month, or more if you capture fewer screenshots.
+Don't switch to a larger whisper model on the free pool: medium and large are 3-10x slower on a 2-core runner.
+`WHISPER_MODEL` in `pipe.yml` sets the model.
+
+### Rights
+
+The video branch is for **private reference and research**: studying formats, hooks and pacing for your own
+work. The transcripts, frames and captions belong to their creators. **Don't republish them**, don't
+redistribute the data repo, and keep it private. Downloading may also be against a platform's terms of
+service, and that risk is yours. Only analyse content you're entitled to view.
 
 ## Two repos
 
@@ -129,8 +188,8 @@ Keep/Bin choices stay in the browser.
 | `CF_PAGES_PROJECT` | empty | Pages project name; empty skips deploys |
 
 Secrets in the data repo (Settings > Secrets and variables > Actions): `LLM_API_KEY` (required),
-`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `PAGE_KEY` and `PAGES_GH_TOKEN` (for the page), and
-`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (optional).
+`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `PAGE_KEY` and `PAGES_GH_TOKEN` (for the page),
+`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (optional), and `YTDLP_COOKIES` and `YTDLP_PROXY` (optional, for the video branch).
 
 ## When it runs
 
@@ -145,7 +204,8 @@ There is deliberately no 15-minute cron. Private repos get 2,000 free Actions mi
 
 | Path | What |
 |---|---|
-| `pipe/ingest.py` | OCR, extraction, index row, archive/delete, overrides, purge |
+| `pipe/ingest.py` | item router: image / video / link / doc, index rows, retries, archive/delete, overrides, purge |
+| `pipe/video.py` | video branch: yt-dlp, whisper.cpp, PySceneDetect, frames, vision breakdown |
 | `pipe/digest.py` | weekly digest file + optional Telegram |
 | `pipe/build_page.py`, `page/` | review page and its Pages Functions (key check, Keep/Bin) |
 | `.github/workflows/pipe.yml` | the reusable workflow |

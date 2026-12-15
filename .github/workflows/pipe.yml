@@ -6,7 +6,7 @@ on:
   workflow_call:
     inputs:
       mode:
-        description: "ingest | weekly (ingest + digest + history purge) | deploy | purge-history"
+        description: "ingest | retry (failed video URLs in hold/ go back to inbox first) | weekly (ingest + digest + history purge) | deploy | purge-history"
         type: string
         default: ingest
       pipe_repo:
@@ -23,7 +23,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     concurrency:
       group: capture-pipe-${{ github.repository }}
       cancel-in-progress: false
@@ -36,6 +36,11 @@ jobs:
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       PAGE_KEY: ${{ secrets.PAGE_KEY }}
       PAGES_GH_TOKEN: ${{ secrets.PAGES_GH_TOKEN }}
+      # Video branch (optional). Instagram blocks most datacentre IPs, see README.
+      YTDLP_COOKIES: ${{ secrets.YTDLP_COOKIES }}   # Netscape cookies.txt content
+      YTDLP_PROXY: ${{ secrets.YTDLP_PROXY }}       # e.g. http://user:pass@residential-proxy:port
+      WHISPER_VERSION: v1.8.4
+      WHISPER_MODEL: small                           # small keeps runs to a few minutes; see README
     steps:
       - name: Check out data repo
         uses: actions/checkout@v4
@@ -67,6 +72,11 @@ jobs:
           echo "inbox=$n overrides=$o mode=$MODE"
           echo "work=$([ "$n" -gt 0 ] || [ "$o" -gt 0 ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
           echo "ocr=$([ "$n" -gt 0 ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+          v=$(find data/inbox -maxdepth 1 -type f \( -name '*.url' -o -name '*.txt' \) 2>/dev/null | wc -l | tr -d ' ')
+          h=$(find data/hold -maxdepth 1 -type f -name '*.url' 2>/dev/null | wc -l | tr -d ' ')
+          echo "urls=$v held=$h"
+          echo "video=$([ "$v" -gt 0 ] || { [ "$MODE" = retry ] && [ "$h" -gt 0 ]; } && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+          [ "$MODE" = retry ] && [ "$h" -gt 0 ] && echo "work=yes" >> "$GITHUB_OUTPUT" || true
 
       - name: Install tesseract
         if: steps.inbox.outputs.ocr == 'yes' && inputs.mode != 'deploy' && inputs.mode != 'purge-history'
@@ -75,9 +85,34 @@ jobs:
           sudo apt-get install -y -qq tesseract-ocr > /dev/null
           tesseract --version | head -1
 
+      - name: Cache whisper.cpp + model
+        if: steps.inbox.outputs.video == 'yes'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/whispercpp
+          key: whispercpp-${{ env.WHISPER_VERSION }}-${{ env.WHISPER_MODEL }}-${{ runner.os }}
+
+      - name: Install video tools (yt-dlp, PySceneDetect, whisper.cpp)
+        if: steps.inbox.outputs.video == 'yes'
+        run: |
+          python3 -m pip install -q --upgrade yt-dlp "scenedetect[opencv-headless]"
+          yt-dlp --version
+          ffmpeg -version | head -1
+          W=~/.cache/whispercpp
+          if [ ! -x "$W/whisper-cli" ]; then
+            git clone -q --depth 1 --branch "$WHISPER_VERSION" https://github.com/ggml-org/whisper.cpp /tmp/whisper.cpp
+            cmake -S /tmp/whisper.cpp -B /tmp/whisper.cpp/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF > /dev/null
+            cmake --build /tmp/whisper.cpp/build -j"$(nproc)" --target whisper-cli > /dev/null
+            mkdir -p "$W" && cp /tmp/whisper.cpp/build/bin/whisper-cli "$W/"
+            sh /tmp/whisper.cpp/models/download-ggml-model.sh "$WHISPER_MODEL" "$W" > /dev/null
+          fi
+          ls -la "$W" | tail -n +2
+          echo "WHISPER_BIN=$W/whisper-cli" >> "$GITHUB_ENV"
+          echo "WHISPER_MODEL_PATH=$W/ggml-$WHISPER_MODEL.bin" >> "$GITHUB_ENV"
+
       - name: Ingest
-        if: (steps.inbox.outputs.work == 'yes' || inputs.mode == 'weekly') && inputs.mode != 'deploy' && inputs.mode != 'purge-history'
-        run: python3 _pipe/pipe/ingest.py --data data
+        if: (steps.inbox.outputs.work == 'yes' || inputs.mode == 'weekly' || inputs.mode == 'retry') && inputs.mode != 'deploy' && inputs.mode != 'purge-history'
+        run: python3 _pipe/pipe/ingest.py --data data $([ "$MODE" = retry ] && echo --retry-held)
 
       - name: Weekly digest
         if: inputs.mode == 'weekly'

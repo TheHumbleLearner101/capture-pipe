@@ -6,6 +6,7 @@ The output contains your extracted rows. Only publish it behind the page key
 """
 import argparse
 import json
+import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +23,27 @@ def main():
     ap.add_argument("--out", default="_site")
     a = ap.parse_args()
     data, out = Path(a.data).resolve(), Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
     rows = sorted(read_rows(data / "index"), key=lambda r: r["time"], reverse=True)
+    # Video items: attach the breakdown fields and copy the 3 frames into the (key-protected) site.
+    for r in rows:
+        det = r.get("detail", "")
+        ex = data / det / "extract.json" if det.startswith("items/") else None
+        if ex and ex.exists():
+            try:
+                o = json.loads(ex.read_text())
+            except ValueError:
+                continue
+            r["video"] = {k: o.get(k) for k in ("kind", "handle", "hook", "hook_text", "visual_type", "setting", "outfit",
+                                                "voice", "structure", "pacing", "cta", "duration_s", "url")}
+            r["frames"] = []
+            for fr in o.get("frames", [])[:3]:
+                src = data / det / fr
+                if src.exists():
+                    dst = out / det / fr
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+                    r["frames"].append(f"{det}{fr}")
     digests = sorted((data / "index").glob("digest-*.txt"))
     nudges = data / "index" / "nudges.md"
     payload = {
@@ -32,7 +53,6 @@ def main():
         "built": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     }
     html = (ROOT / "page" / "index.html").read_text().replace("__DATA__", json.dumps(payload).replace("</", "<\\/"))
-    out.mkdir(parents=True, exist_ok=True)
     (out / "index.html").write_text(html)
     (out / "robots.txt").write_text("User-agent: *\nDisallow: /\n")
     print(f"page built: {len(rows)} rows -> {out / 'index.html'}")

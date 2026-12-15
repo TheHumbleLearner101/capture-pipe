@@ -12,7 +12,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [ingest, weekly, deploy, purge-history]
+        options: [ingest, retry, weekly, deploy, purge-history]
         default: ingest
 
 permissions:

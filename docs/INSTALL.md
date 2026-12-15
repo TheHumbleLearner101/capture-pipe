@@ -54,6 +54,7 @@ In `capture-data`, go to **Settings > Secrets and variables > Actions > New repo
 | `PAGE_KEY` | the random string from 2c |
 | `PAGES_GH_TOKEN` | the GitHub token from 2b |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional, only if you want the digest on Telegram too |
+| `YTDLP_COOKIES`, `YTDLP_PROXY` | optional, for shared reels/videos when Instagram blocks the runner (README, "Instagram blocks datacentre IPs") |
 
 ## 4. First run
 
@@ -74,6 +75,8 @@ lines show your site address, `https://<CF_PAGES_PROJECT>.pages.dev`.
    - The first time, iOS asks *"Allow Capture to connect to api.github.com?"*. Tap **Always Allow**.
    - If iOS asks about sharing large amounts of data, allow it (Settings > Apps > Shortcuts > Advanced > **Allow Sharing Large Amounts of Data**).
 5. **Back Tap (optional):** go to Settings > Accessibility > Touch > **Back Tap > Double Tap > Capture**. A double tap on the back of the phone now screenshots the current screen and sends it.
+
+**Sharing a reel or video:** in Instagram, TikTok or YouTube, tap **Share** on the post, then **Capture** (it's under "More" the first time). Only the link is sent. The breakdown appears on the page under **Video**, usually within 3-5 minutes. If Instagram blocks the download, the row shows **needs retry**: see the README.
 
 Tag tips: one word, e.g. `ai`, `recipe`, `repo`. The tag `private` means the image is deleted as
 soon as it has been read. Its row is kept, but the image still passed through GitHub and the model.
@@ -101,6 +104,7 @@ and the row is there.
 | Page says `Not found` | The `?k=` value doesn't match `PAGE_KEY`. |
 | Page says `PAGE_KEY is not configured` | Add the `PAGE_KEY` secret, then run the workflow with mode `deploy`. |
 | Keep/Bin says "not configured" | Add `PAGES_GH_TOKEN`, then run mode `deploy`. |
+| A reel row says `needs retry` or `failed` | Instagram blocked the runner. Add `YTDLP_COOKIES` or `YTDLP_PROXY`, then run the workflow with mode **retry**. |
 | Nothing happens after a capture | Check the Actions tab. Pushes from the Shortcut trigger a run. The 6-hourly run is the fallback. |
 
 ## Uninstall

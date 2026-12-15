@@ -35,6 +35,10 @@ main{padding:12px 12px 40px;max-width:720px;margin:0 auto}
 pre{white-space:pre-wrap;font:13px/1.4 ui-monospace,Menlo,monospace;margin:0}
 details{margin:0 0 10px}
 summary{cursor:pointer;color:var(--mute);font-size:14px;padding:4px 0}
+.type{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;border:1px solid var(--line);border-radius:6px;padding:1px 6px;margin-right:6px}
+.frames{display:flex;gap:6px;margin:8px 0}.frames img{width:32%;border-radius:8px;border:1px solid var(--line)}
+.vd{font-size:14px;margin:2px 0}.vd b{color:var(--mute);font-weight:600}
+.retry{color:var(--bin);font-size:14px}
 .empty{color:var(--mute);text-align:center;padding:40px 0}
 </style>
 </head>
@@ -55,15 +59,18 @@ const params = new URLSearchParams(location.search);
 const key = params.get('k') || '';
 const local = JSON.parse(localStorage.getItem('decisions') || '{}');
 let filter = 'kept';
-const FILTERS = [['kept','Kept'],['all','All'],['now','Use now'],['binned','Binned'],['sensitive','Sensitive']];
+const FILTERS = [['kept','Kept'],['all','All'],['now','Use now'],['video','Video'],['retry','Retry'],['binned','Binned'],['sensitive','Sensitive']];
 
 function decided(r){ return local[r.file] || (r.action==='kept by you'?'keep':r.action==='binned by you'?'bin':null); }
-function isKept(r){ const d=decided(r); return d ? d==='keep' : (r.worth>=3 && r.action!=='sensitive'); }
+function pending(r){ return /^(needs retry|failed|retrying|held)/.test(r.action); }
+function isKept(r){ const d=decided(r); return d ? d==='keep' : (r.worth>=3 && r.action!=='sensitive' && !pending(r)); }
 function match(r){
   if(filter==='all') return true;
   if(filter==='now') return r.action==='use now';
   if(filter==='sensitive') return r.action==='sensitive';
-  if(filter==='binned') return !isKept(r) && r.action!=='sensitive';
+  if(filter==='video') return r.type==='video';
+  if(filter==='retry') return pending(r);
+  if(filter==='binned') return !isKept(r) && r.action!=='sensitive' && !pending(r);
   return isKept(r);
 }
 function el(tag, attrs={}, text){ const e=document.createElement(tag); for(const [k,v] of Object.entries(attrs)) e.setAttribute(k,v); if(text!=null) e.textContent=text; return e; }
@@ -100,10 +107,15 @@ function render(){
   for(const r of rows){
     const c = el('div',{class:'card','data-file':r.file});
     const m = el('div',{class:'meta'});
-    const w = el('span'); w.appendChild(el('span',{class:'worth'},r.worth+'/5')); w.append(' · '+r.action+(r.tag?' · #'+r.tag:''));
+    const w = el('span'); w.appendChild(el('span',{class:'type'},(r.video&&r.video.kind)||r.type||'image'));
+    if(r.worth) w.appendChild(el('span',{class:'worth'},r.worth+'/5'));
+    w.append((r.worth?' · ':'')+(pending(r)?'':r.action)+(r.tag?' · #'+r.tag:''));
     m.appendChild(w); m.appendChild(el('span',{}, r.time.slice(0,10)));
     c.appendChild(m);
+    if(pending(r)) c.appendChild(el('div',{class:'retry'}, r.action));
     c.appendChild(el('div',{class:'claim'}, r.claim));
+    if(r.frames && r.frames.length){ const fr=el('div',{class:'frames'}); for(const s of r.frames){ fr.appendChild(el('img',{src:s+(key?'?k='+encodeURIComponent(key):''),loading:'lazy',alt:''})); } c.appendChild(fr); }
+    if(r.video){ for(const [k,l] of [['hook','Hook'],['hook_text','Hook text'],['pacing','Pacing'],['visual_type','Visual'],['setting','Setting'],['outfit','Outfit'],['voice','Voice'],['structure','Structure'],['cta','CTA']]){ if(r.video[k]){ const d=el('div',{class:'vd'}); d.appendChild(el('b',{},l+': ')); d.append(String(r.video[k])); c.appendChild(d); } } }
     const links = el('div',{class:'links'});
     for(const u of [...r.links, ...r.repos.map(x=>'https://github.com/'+x)]){
       if(!/^https?:\/\//i.test(u)) continue;
@@ -112,7 +124,7 @@ function render(){
     c.appendChild(links);
     const meta = [r.source, ...(r.tags||[])].filter(Boolean).join(' · ');
     if(meta) c.appendChild(el('div',{class:'tags'}, meta));
-    if(r.action!=='sensitive'){
+    if(r.action!=='sensitive' && !pending(r)){
       const row = el('div',{class:'row'}); const d = decided(r); const kept = isKept(r);
       const k = el('button',{class:'keep'+(kept?' on':'')},'Keep'); k.onclick=()=>decide(r,'keep',c);
       const b = el('button',{class:'bin'+(!kept?' on':'')},'Bin'); b.onclick=()=>decide(r,'bin',c);

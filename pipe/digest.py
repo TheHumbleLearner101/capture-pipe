@@ -29,9 +29,10 @@ def build(data):
         if t >= since:
             rows.append(r)
     kept = [r for r in rows if r["worth"] >= KEEP and r["action"] not in ("sensitive", "binned by you")]
-    binned = len([r for r in rows if r["worth"] < KEEP and r["action"] != "kept by you"])
+    binned = len([r for r in rows if 0 < r["worth"] < KEEP and r["action"] != "kept by you"])
+    retry = [r for r in rows if r["action"].startswith(("needs retry", "failed"))]
     top = sorted(kept, key=lambda r: (r["worth"], r["time"]), reverse=True)[:3]
-    out = [f"Capture digest, week to {now:%d %b %Y}", f"Captured: {len(rows)}  Kept: {len(kept)}  Binned: {binned}", ""]
+    out = [f"Capture digest, week to {now:%d %b %Y}", f"Captured: {len(rows)}  Kept: {len(kept)}  Binned: {binned}  Waiting on retry: {len(retry)}", ""]
     if top:
         out.append("Top 3:")
         for i, r in enumerate(top, 1):

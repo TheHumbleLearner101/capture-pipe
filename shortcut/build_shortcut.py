@@ -4,6 +4,8 @@
     shortcuts sign --mode anyone --input shortcut/Capture-unsigned.shortcut --output shortcut/Capture.shortcut
 
 What the Shortcut does:
+  0. If the shared input contains a URL (an Instagram reel, a video, an article), it uploads
+     only the URL as inbox/<YYYYMMDD-HHMMSS>-<tag>.url and stops. Otherwise:
   1. Uses the shared image, or takes a screenshot if run with no input (Back Tap, Siri, icon).
   2. Asks for an optional one-word tag ("private" = delete the image right after extraction).
   3. Converts to JPEG without metadata (strips GPS/EXIF).
@@ -49,46 +51,59 @@ def action(ident, **params):
 
 
 REPO, TOKEN, IMG = u(), u(), "CaptureImage"
-SHOT, ASK, DATE, CONV, B64, BODY, PUT, IFG = u(), u(), u(), u(), u(), u(), u(), u()
 ext_input = {"Type": "ExtensionInput"}
 img_var = {"Type": "Variable", "VariableName": IMG}
+HEADERS = lambda tok: {"Value": {"WFDictionaryFieldValueItems": [
+    {"WFItemType": 0, "WFKey": token_string(["Authorization"]), "WFValue": token_string(["Bearer ", out_ref(tok, "Text")])},
+    {"WFItemType": 0, "WFKey": token_string(["Accept"]), "WFValue": token_string(["application/vnd.github+json"])},
+    {"WFItemType": 0, "WFKey": token_string(["Content-Type"]), "WFValue": token_string(["application/json"])},
+]}, "WFSerializationType": "WFDictionaryFieldValue"}
 
+
+def upload(payload_ref, payload_name, ext, prompt):
+    """Ask tag -> timestamp -> base64 payload -> PUT inbox/<stamp>-<tag>.<ext> -> notify."""
+    ask, date, b64, body = u(), u(), u(), u()
+    return [
+        action("is.workflow.actions.ask", UUID=ask, WFInputType="Text", WFAskActionPrompt=prompt, WFAskActionDefaultAnswer=""),
+        action("is.workflow.actions.format.date", UUID=date, WFDateFormatStyle="Custom", WFDateFormat="yyyyMMdd-HHmmss",
+               WFDate=token_string([{"Type": "CurrentDate"}])),
+        action("is.workflow.actions.base64encode", UUID=b64, WFEncodeMode="Encode", WFBase64LineBreakMode="None",
+               WFInput=attachment(out_ref(payload_ref, payload_name))),
+        action("is.workflow.actions.gettext", UUID=body, WFTextActionText=token_string(
+            ['{"message":"capture ', out_ref(date, "Formatted Date"), '","content":"', out_ref(b64, "Base64 Encoded"), '"}'])),
+        action("is.workflow.actions.downloadurl", UUID=u(), WFHTTPMethod="PUT", ShowHeaders=True,
+               WFURL=token_string(["https://api.github.com/repos/", out_ref(REPO, "Text"), "/contents/inbox/",
+                                   out_ref(date, "Formatted Date"), "-", out_ref(ask, "Provided Input"), "." + ext]),
+               WFHTTPHeaders=HEADERS(TOKEN), WFHTTPBodyType="File", WFRequestVariable=attachment(out_ref(body, "Text"))),
+        action("is.workflow.actions.notification", WFNotificationActionTitle="Captured",
+               WFNotificationActionBody=token_string(["Sent ", out_ref(date, "Formatted Date"), "." + ext + " to inbox"])),
+    ]
+
+
+URLS, URLTEXT, SHOT, CONV, G_URL, G_IMG = u(), u(), u(), u(), u(), u()
 actions = [
-    # 0: config the import questions fill in
+    # 0, 1: config the import questions fill in
     action("is.workflow.actions.gettext", UUID=REPO, WFTextActionText="owner/capture-data"),
-    # 1
     action("is.workflow.actions.gettext", UUID=TOKEN, WFTextActionText="github_pat_paste_here"),
-    # 2: If Shortcut Input has any value
-    action("is.workflow.actions.conditional", GroupingIdentifier=IFG, WFControlFlowMode=0, WFCondition=100,
+    # Shared a link (reel, video, article)? Send only the URL.
+    action("is.workflow.actions.detect.link", UUID=URLS, WFInput=attachment(ext_input)),
+    action("is.workflow.actions.conditional", GroupingIdentifier=G_URL, WFControlFlowMode=0, WFCondition=100,
+           WFInput={"Type": "Variable", "Variable": attachment(out_ref(URLS, "URLs"))}),
+    action("is.workflow.actions.gettext", UUID=URLTEXT, WFTextActionText=token_string([out_ref(URLS, "URLs")])),
+    *upload(URLTEXT, "Text", "url", "Tag? (optional, one word)"),
+    action("is.workflow.actions.conditional", GroupingIdentifier=G_URL, WFControlFlowMode=1),
+    # Otherwise: the shared image, or a fresh screenshot when run with no input (Back Tap).
+    action("is.workflow.actions.conditional", GroupingIdentifier=G_IMG, WFControlFlowMode=0, WFCondition=100,
            WFInput={"Type": "Variable", "Variable": attachment(ext_input)}),
     action("is.workflow.actions.setvariable", WFVariableName=IMG, WFInput=attachment(ext_input)),
-    # Otherwise
-    action("is.workflow.actions.conditional", GroupingIdentifier=IFG, WFControlFlowMode=1),
+    action("is.workflow.actions.conditional", GroupingIdentifier=G_IMG, WFControlFlowMode=1),
     action("is.workflow.actions.takescreenshot", UUID=SHOT),
     action("is.workflow.actions.setvariable", WFVariableName=IMG, WFInput=attachment(out_ref(SHOT, "Screenshot"))),
-    # End If
-    action("is.workflow.actions.conditional", GroupingIdentifier=IFG, WFControlFlowMode=2),
-    action("is.workflow.actions.ask", UUID=ASK, WFInputType="Text", WFAskActionPrompt="Tag? (optional, one word; 'private' = discard image after extraction)",
-           WFAskActionDefaultAnswer=""),
-    action("is.workflow.actions.format.date", UUID=DATE, WFDateFormatStyle="Custom", WFDateFormat="yyyyMMdd-HHmmss",
-           WFDate=token_string([{"Type": "CurrentDate"}])),
+    action("is.workflow.actions.conditional", GroupingIdentifier=G_IMG, WFControlFlowMode=2),
     action("is.workflow.actions.image.convert", UUID=CONV, WFImageFormat="JPEG", WFImageCompressionQuality=0.8,
            WFImagePreserveMetadata=False, WFInput=attachment(img_var)),
-    action("is.workflow.actions.base64encode", UUID=B64, WFEncodeMode="Encode", WFBase64LineBreakMode="None",
-           WFInput=attachment(out_ref(CONV, "Converted Image"))),
-    action("is.workflow.actions.gettext", UUID=BODY, WFTextActionText=token_string(
-        ['{"message":"capture ', out_ref(DATE, "Formatted Date"), '","content":"', out_ref(B64, "Base64 Encoded"), '"}'])),
-    action("is.workflow.actions.downloadurl", UUID=PUT, WFHTTPMethod="PUT", ShowHeaders=True,
-           WFURL=token_string(["https://api.github.com/repos/", out_ref(REPO, "Text"), "/contents/inbox/",
-                               out_ref(DATE, "Formatted Date"), "-", out_ref(ASK, "Provided Input"), ".jpg"]),
-           WFHTTPHeaders={"Value": {"WFDictionaryFieldValueItems": [
-               {"WFItemType": 0, "WFKey": token_string(["Authorization"]), "WFValue": token_string(["Bearer ", out_ref(TOKEN, "Text")])},
-               {"WFItemType": 0, "WFKey": token_string(["Accept"]), "WFValue": token_string(["application/vnd.github+json"])},
-               {"WFItemType": 0, "WFKey": token_string(["Content-Type"]), "WFValue": token_string(["application/json"])},
-           ]}, "WFSerializationType": "WFDictionaryFieldValue"},
-           WFHTTPBodyType="File", WFRequestVariable=attachment(out_ref(BODY, "Text"))),
-    action("is.workflow.actions.notification", WFNotificationActionTitle="Captured",
-           WFNotificationActionBody=token_string(["Sent ", out_ref(DATE, "Formatted Date"), " to inbox"])),
+    *upload(CONV, "Converted Image", "jpg", "Tag? (optional, one word; 'private' = discard image after extraction)"),
+    action("is.workflow.actions.conditional", GroupingIdentifier=G_URL, WFControlFlowMode=2),
 ]
 
 shortcut = {
@@ -97,7 +112,7 @@ shortcut = {
     "WFWorkflowMinimumClientVersionString": "900",
     "WFWorkflowIcon": {"WFWorkflowIconStartColor": 4282601983, "WFWorkflowIconGlyphNumber": 59511},
     "WFWorkflowTypes": ["ActionExtension"],
-    "WFWorkflowInputContentItemClasses": ["WFImageContentItem"],
+    "WFWorkflowInputContentItemClasses": ["WFImageContentItem", "WFURLContentItem", "WFStringContentItem"],
     "WFWorkflowHasShortcutInputVariables": True,
     "WFWorkflowOutputContentItemClasses": [],
     "WFWorkflowImportQuestions": [

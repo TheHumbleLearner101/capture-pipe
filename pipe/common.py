@@ -4,8 +4,12 @@ import os
 import re
 from pathlib import Path
 
-HEADER = "| time | file | tag | claim | source | links | repos | tags | worth | action |\n|---|---|---|---|---|---|---|---|---:|---|\n"
-NAME = re.compile(r"^(s-)?(\d{8})-(\d{6})(?:-(.*?))?\.(png|jpe?g)$", re.I)
+COLS = ["time", "file", "type", "tag", "claim", "source", "links", "repos", "tags", "worth", "action", "detail"]
+HEADER = "| " + " | ".join(COLS) + " |\n|" + "|".join("---:" if c == "worth" else "---" for c in COLS) + "|\n"
+# Inbox item names: [s-]YYYYMMDD-HHMMSS[-tag].<ext>
+#   .png/.jpg/.jpeg -> image   .url (file holds a URL) -> video or link   .pdf -> doc
+NAME = re.compile(r"^(s-)?(\d{8})-(\d{6})(?:-(.*?))?\.(png|jpe?g|url|txt|pdf)$", re.I)
+TYPES = ("image", "video", "link", "doc")
 
 
 def env(key, default=None):
@@ -48,19 +52,42 @@ def split_row(line):
     return cells
 
 
+def migrate(f):
+    """Upgrade a v1 index file (10 columns, no type/detail) to the current columns, in place."""
+    lines = Path(f).read_text().splitlines()
+    if not lines or "| type |" in lines[0]:
+        return False
+    out = [HEADER.rstrip("\n")]
+    for line in lines[2:]:
+        a = split_row(line)
+        if len(a) == 10:
+            a = a[:2] + ["image"] + a[2:] + [""]
+            out.append("| " + " | ".join(esc(c) for c in a) + " |")
+    Path(f).write_text("\n".join(out) + "\n")
+    return True
+
+
+def month_files(index_dir):
+    return sorted(Path(index_dir).glob("[0-9][0-9][0-9][0-9]-[0-9][0-9].md"))
+
+
 def read_rows(index_dir):
-    """Every row from every index/YYYY-MM.md, oldest first."""
+    """Every row from every index/YYYY-MM.md, oldest first (reads v1 and current layouts)."""
     rows = []
-    for f in sorted(Path(index_dir).glob("[0-9][0-9][0-9][0-9]-[0-9][0-9].md")):
+    for f in month_files(index_dir):
         for line in f.read_text().splitlines()[2:]:
             a = split_row(line)
-            if len(a) < 10:
+            if len(a) == 10:
+                a = a[:2] + ["image"] + a[2:] + [""]
+            if len(a) < 12:
                 continue
             try:
-                worth = int(a[8])
+                worth = int(a[9])
             except ValueError:
-                continue
-            rows.append(dict(time=a[0], file=a[1], tag=a[2], claim=a[3], source=a[4],
-                             links=[x for x in a[5].split(", ") if x], repos=[x for x in a[6].split(", ") if x],
-                             tags=[x for x in a[7].split(", ") if x], worth=worth, action=a[9], month=f.stem))
+                worth = 0
+            d = dict(zip(COLS, a))
+            d.update(worth=worth, month=f.stem,
+                     links=[x for x in a[6].split(", ") if x], repos=[x for x in a[7].split(", ") if x],
+                     tags=[x for x in a[8].split(", ") if x])
+            rows.append(d)
     return rows
