@@ -95,6 +95,7 @@ jobs:
       - name: Install video tools (yt-dlp, PySceneDetect, whisper.cpp)
         if: steps.inbox.outputs.video == 'yes'
         run: |
+          command -v ffmpeg > /dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg > /dev/null; }
           python3 -m pip install -q --upgrade yt-dlp "scenedetect[opencv-headless]"
           yt-dlp --version
           ffmpeg -version | head -1
