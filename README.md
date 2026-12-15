@@ -55,6 +55,8 @@ That isn't built in: add an upload step after `video.handle()` and write the obj
 
 ### Instagram blocks datacentre IPs, so treat the video branch as flaky
 
+**This is not solved.** On the test run (15 Dec 2026), Instagram served the reel to a GitHub runner without cookies or a proxy. That was one run on one day. GitHub's shared datacentre IPs do get throttled or login-walled on some days, and you should expect `needs retry` rows when that happens. The retry path below handles them, but it can't make Instagram cooperate.
+
 GitHub's runners are datacentre IPs, and Instagram often answers them with a login wall or a rate limit.
 TikTok and YouTube block less often, but still do sometimes. Ways to get it working:
 1. **Cookies:** export a `cookies.txt` (Netscape format) from a logged-in browser session and save its contents as the repo secret `YTDLP_COOKIES`. Use a throwaway account: automated downloads can get an account flagged.
@@ -96,7 +98,7 @@ extracted text, secrets and run logs therefore never appear in this public repo.
 
 ## Install
 
-Follow **[docs/INSTALL.md](docs/INSTALL.md)**. It takes about 20 minutes and needs no coding.
+Follow **[docs/INSTALL.md](docs/INSTALL.md)**. For day-to-day use, see **[docs/USAGE.md](docs/USAGE.md)**. It takes about 20 minutes and needs no coding.
 
 ## Security
 
