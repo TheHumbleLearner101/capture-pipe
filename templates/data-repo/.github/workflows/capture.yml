@@ -1,0 +1,26 @@
+# Goes in your PRIVATE data repo. Calls the public capture-pipe workflow.
+name: capture
+
+on:
+  push:
+    branches: [main]
+    paths: ["inbox/**", "index/overrides.json"]   # runs seconds after the Shortcut uploads
+  schedule:
+    - cron: "17 */6 * * *"   # safety net: catches anything a push run missed
+    - cron: "0 2 * * 0"      # weekly digest + history purge, Sunday 02:00 UTC
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [ingest, weekly, deploy, purge-history]
+        default: ingest
+
+permissions:
+  contents: write
+
+jobs:
+  pipe:
+    uses: TheHumbleLearner101/capture-pipe/.github/workflows/pipe.yml@main
+    with:
+      mode: ${{ inputs.mode || (github.event.schedule == '0 2 * * 0' && 'weekly') || 'ingest' }}
+    secrets: inherit

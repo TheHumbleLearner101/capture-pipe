@@ -1,0 +1,132 @@
+# Reusable workflow. It runs in YOUR private data repo (which calls it), so run logs,
+# secrets and screenshots never touch this public repo. See templates/data-repo/.
+name: capture-pipe
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "ingest | weekly (ingest + digest + history purge) | deploy | purge-history"
+        type: string
+        default: ingest
+      pipe_repo:
+        description: "Repo holding this code (change it if you fork)"
+        type: string
+        default: TheHumbleLearner101/capture-pipe
+      pipe_ref:
+        type: string
+        default: main
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: capture-pipe-${{ github.repository }}
+      cancel-in-progress: false
+    env:
+      MODE: ${{ inputs.mode }}
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      PAGE_KEY: ${{ secrets.PAGE_KEY }}
+      PAGES_GH_TOKEN: ${{ secrets.PAGES_GH_TOKEN }}
+    steps:
+      - name: Check out data repo
+        uses: actions/checkout@v4
+        with:
+          path: data
+          fetch-depth: 0
+
+      - name: Check out capture-pipe code
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.pipe_repo }}
+          ref: ${{ inputs.pipe_ref }}
+          path: _pipe
+
+      - name: Load config.env
+        run: |
+          if [ -f data/config.env ]; then
+            grep -E '^[A-Z_]+=' data/config.env | sed 's/\r$//' >> "$GITHUB_ENV"
+          fi
+
+      - name: Count inbox
+        id: inbox
+        run: |
+          n=$(find data/inbox -maxdepth 1 -type f ! -name '.*' 2>/dev/null | wc -l | tr -d ' ')
+          o=$(python3 -c "import json;print(len(json.load(open('data/index/overrides.json'))))" 2>/dev/null || echo 0)
+          echo "inbox=$n overrides=$o mode=$MODE"
+          echo "work=$([ "$n" -gt 0 ] || [ "$o" -gt 0 ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+          echo "ocr=$([ "$n" -gt 0 ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+
+      - name: Install tesseract
+        if: steps.inbox.outputs.ocr == 'yes' && inputs.mode != 'deploy' && inputs.mode != 'purge-history'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr > /dev/null
+          tesseract --version | head -1
+
+      - name: Ingest
+        if: (steps.inbox.outputs.work == 'yes' || inputs.mode == 'weekly') && inputs.mode != 'deploy' && inputs.mode != 'purge-history'
+        run: python3 _pipe/pipe/ingest.py --data data
+
+      - name: Weekly digest
+        if: inputs.mode == 'weekly'
+        run: python3 _pipe/pipe/digest.py --data data
+
+      - name: Commit
+        id: commit
+        working-directory: data
+        run: |
+          git config user.name "capture-pipe[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing to commit"; echo "changed=no" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          git commit -q -m "pipe: ${MODE} $(date -u +%Y-%m-%dT%H:%MZ)"
+          for i in 1 2 3; do
+            git push -q origin HEAD:${{ github.ref_name }} && break
+            echo "push rejected, rebasing (attempt $i)"; git pull -q --rebase origin ${{ github.ref_name }}
+          done
+          git log --oneline -1
+          echo "changed=yes" >> "$GITHUB_OUTPUT"
+
+      - name: Purge git history (images in deleted commits stop being reachable)
+        if: inputs.mode == 'weekly' || inputs.mode == 'purge-history'
+        working-directory: data
+        run: |
+          if [ "${PURGE_HISTORY:-weekly}" = "off" ] && [ "$MODE" != "purge-history" ]; then echo "PURGE_HISTORY=off"; exit 0; fi
+          git checkout -q --orphan purged
+          git add -A
+          git commit -q -m "history purge $(date -u +%Y-%m-%d)"
+          git push -q --force origin purged:${{ github.ref_name }}
+          echo "history squashed to one commit"
+
+      - name: Build and deploy review page
+        if: steps.commit.outputs.changed == 'yes' || inputs.mode != 'ingest'
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$CF_PAGES_PROJECT" ]; then
+            echo "deploy skipped: set CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID secrets and CF_PAGES_PROJECT in config.env"; exit 0
+          fi
+          mkdir -p _deploy
+          python3 _pipe/pipe/build_page.py --data data --out _deploy/site
+          cp -R _pipe/page/functions _deploy/functions
+          cd _deploy
+          W="npx --yes wrangler@3"
+          if ! $W pages project list 2>/dev/null | grep -q -w "$CF_PAGES_PROJECT"; then
+            $W pages project create "$CF_PAGES_PROJECT" --production-branch main > /dev/null && echo "created Pages project $CF_PAGES_PROJECT"
+          fi
+          # Keep the page's secrets in GitHub; copy them to Pages on each deploy.
+          if [ -n "$PAGE_KEY" ]; then printf '%s' "$PAGE_KEY" | $W pages secret put PAGE_KEY --project-name "$CF_PAGES_PROJECT" > /dev/null && echo "PAGE_KEY set"; fi
+          if [ -n "$PAGES_GH_TOKEN" ]; then
+            printf '%s' "$PAGES_GH_TOKEN" | $W pages secret put GH_TOKEN --project-name "$CF_PAGES_PROJECT" > /dev/null && echo "GH_TOKEN set"
+            printf '%s' "${{ github.repository }}" | $W pages secret put GH_REPO --project-name "$CF_PAGES_PROJECT" > /dev/null && echo "GH_REPO set"
+          fi
+          $W pages deploy site --project-name "$CF_PAGES_PROJECT" --branch main --commit-dirty=true 2>&1 | grep -E "Success|Deployment complete|https://|rror" | grep -v -i -E "token|secret" | tail -5

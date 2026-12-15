@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Captures">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#111">
+<title>Captures</title>
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--ink:#1b1b1b;--mute:#6b6b6b;--line:#e4e2dd;--keep:#1f7a4d;--bin:#b3261e;--accent:#2b5bd7}
+@media (prefers-color-scheme:dark){:root{--bg:#111;--card:#1c1c1c;--ink:#eee;--mute:#999;--line:#2c2c2c;--keep:#4cc38a;--bin:#ff6b61;--accent:#7aa2ff}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{position:sticky;top:0;z-index:2;background:var(--bg);padding:14px 16px 8px;border-bottom:1px solid var(--line)}
+h1{font-size:20px;margin:0 0 8px}
+.bar{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px}
+.bar button{flex:none;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:6px 12px;font-size:14px}
+.bar button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+main{padding:12px 12px 40px;max-width:720px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:0 0 10px}
+.meta{display:flex;justify-content:space-between;gap:8px;color:var(--mute);font-size:13px}
+.worth{font-weight:700;color:var(--ink)}
+.claim{margin:6px 0 8px;font-size:16px}
+.links a{display:block;color:var(--accent);font-size:14px;word-break:break-all;text-decoration:none}
+.tags{color:var(--mute);font-size:13px;margin-top:4px}
+.row{display:flex;gap:8px;margin-top:10px}
+.row button{flex:1;padding:10px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--ink);font-size:15px;font-weight:600}
+.row button.on.keep{background:var(--keep);border-color:var(--keep);color:#fff}
+.row button.on.bin{background:var(--bin);border-color:var(--bin);color:#fff}
+.note{font-size:13px;color:var(--mute);margin-top:6px;min-height:1em}
+pre{white-space:pre-wrap;font:13px/1.4 ui-monospace,Menlo,monospace;margin:0}
+details{margin:0 0 10px}
+summary{cursor:pointer;color:var(--mute);font-size:14px;padding:4px 0}
+.empty{color:var(--mute);text-align:center;padding:40px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>Captures</h1>
+  <div class="bar" id="filters"></div>
+</header>
+<main>
+  <details id="digestBox"><summary>Weekly digest</summary><div class="card"><pre id="digest"></pre></div></details>
+  <details id="nudgeBox"><summary>Nudges</summary><div class="card"><pre id="nudges"></pre></div></details>
+  <div id="list"></div>
+  <p class="note" id="built"></p>
+</main>
+<script>
+const DATA = __DATA__;
+const params = new URLSearchParams(location.search);
+const key = params.get('k') || '';
+const local = JSON.parse(localStorage.getItem('decisions') || '{}');
+let filter = 'kept';
+const FILTERS = [['kept','Kept'],['all','All'],['now','Use now'],['binned','Binned'],['sensitive','Sensitive']];
+
+function decided(r){ return local[r.file] || (r.action==='kept by you'?'keep':r.action==='binned by you'?'bin':null); }
+function isKept(r){ const d=decided(r); return d ? d==='keep' : (r.worth>=3 && r.action!=='sensitive'); }
+function match(r){
+  if(filter==='all') return true;
+  if(filter==='now') return r.action==='use now';
+  if(filter==='sensitive') return r.action==='sensitive';
+  if(filter==='binned') return !isKept(r) && r.action!=='sensitive';
+  return isKept(r);
+}
+function el(tag, attrs={}, text){ const e=document.createElement(tag); for(const [k,v] of Object.entries(attrs)) e.setAttribute(k,v); if(text!=null) e.textContent=text; return e; }
+
+async function decide(r, decision, card){
+  const note = card.querySelector('.note');
+  local[r.file] = decision; localStorage.setItem('decisions', JSON.stringify(local));
+  render();
+  try{
+    const res = await fetch('/api/override' + (key ? '?k='+encodeURIComponent(key) : ''), {
+      method:'POST', headers:{'Content-Type':'application/json'}, credentials:'same-origin',
+      body: JSON.stringify({file:r.file, decision})
+    });
+    const t = await res.text();
+    const n = document.querySelector(`[data-file="${CSS.escape(r.file)}"] .note`);
+    if(n) n.textContent = res.ok ? 'Saved. Applied on the next run.' : 'Not saved: ' + t;
+  }catch(e){
+    const n = document.querySelector(`[data-file="${CSS.escape(r.file)}"] .note`);
+    if(n) n.textContent = 'Offline: saved on this phone only.';
+  }
+}
+
+function render(){
+  const bar = document.getElementById('filters'); bar.textContent='';
+  for(const [id,label] of FILTERS){
+    const count = DATA.rows.filter(r=>{const f=filter; filter=id; const m=match(r); filter=f; return m;}).length;
+    const b = el('button', {'aria-pressed': String(filter===id)}, `${label} ${count}`);
+    b.onclick = ()=>{ filter=id; render(); };
+    bar.appendChild(b);
+  }
+  const list = document.getElementById('list'); list.textContent='';
+  const rows = DATA.rows.filter(match);
+  if(!rows.length){ list.appendChild(el('p',{class:'empty'},'Nothing here yet.')); }
+  for(const r of rows){
+    const c = el('div',{class:'card','data-file':r.file});
+    const m = el('div',{class:'meta'});
+    const w = el('span'); w.appendChild(el('span',{class:'worth'},r.worth+'/5')); w.append(' · '+r.action+(r.tag?' · #'+r.tag:''));
+    m.appendChild(w); m.appendChild(el('span',{}, r.time.slice(0,10)));
+    c.appendChild(m);
+    c.appendChild(el('div',{class:'claim'}, r.claim));
+    const links = el('div',{class:'links'});
+    for(const u of [...r.links, ...r.repos.map(x=>'https://github.com/'+x)]){
+      if(!/^https?:\/\//i.test(u)) continue;
+      links.appendChild(el('a',{href:u,target:'_blank',rel:'noopener noreferrer'},u));
+    }
+    c.appendChild(links);
+    const meta = [r.source, ...(r.tags||[])].filter(Boolean).join(' · ');
+    if(meta) c.appendChild(el('div',{class:'tags'}, meta));
+    if(r.action!=='sensitive'){
+      const row = el('div',{class:'row'}); const d = decided(r); const kept = isKept(r);
+      const k = el('button',{class:'keep'+(kept?' on':'')},'Keep'); k.onclick=()=>decide(r,'keep',c);
+      const b = el('button',{class:'bin'+(!kept?' on':'')},'Bin'); b.onclick=()=>decide(r,'bin',c);
+      row.append(k,b); c.appendChild(row);
+    }
+    c.appendChild(el('div',{class:'note'}, ''));
+    list.appendChild(c);
+  }
+}
+document.getElementById('digest').textContent = DATA.digest || 'No digest yet.';
+document.getElementById('nudges').textContent = DATA.nudges || 'None.';
+if(!DATA.nudges) document.getElementById('nudgeBox').style.display='none';
+document.getElementById('built').textContent = 'Built ' + DATA.built + ' · ' + DATA.rows.length + ' rows';
+render();
+</script>
+</body>
+</html>
